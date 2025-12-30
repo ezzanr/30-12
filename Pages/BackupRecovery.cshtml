@@ -1,0 +1,1030 @@
+﻿@* @page
+@model Inventory_Management.Pages.BackupRecoveryModel
+@using System.Text.Json
+
+@{
+    ViewData["Title"] = "Database Backup & Recovery";
+    Layout = "~/Pages/Shared/_Layout.cshtml";
+
+    // Variables for cleaner code
+    var frequency = Model.BackupSettings?.BackupFrequency ?? "Daily";
+    var weeklyDay = Model.BackupSettings?.WeeklyBackupDay ?? 0;
+    var monthlyDay = Model.BackupSettings?.MonthlyBackupDay ?? "1";
+    var scheduleSettingsStyle = Model.BackupSettings?.EnableAutoBackup != true ? "style='display: none;'" : "";
+    var weeklyOptionsStyle = Model.BackupSettings?.BackupFrequency != "Weekly" ? "style='display: none;'" : "";
+    var monthlyOptionsStyle = Model.BackupSettings?.BackupFrequency != "Monthly" ? "style='display: none;'" : "";
+}
+
+@functions {
+    // Helper method to calculate next backup time
+    private string GetNextBackupTimeDisplay()
+    {
+        if (Model.BackupSettings == null || !Model.BackupSettings.EnableAutoBackup)
+        {
+            return "Not scheduled";
+        }
+
+        var now = DateTime.Now;
+        var nextBackup = new DateTime(now.Year, now.Month, now.Day, Model.BackupSettings.DailyBackupTime, 0, 0);
+
+        if (nextBackup <= now)
+        {
+            nextBackup = nextBackup.AddDays(1);
+        }
+
+        if (Model.BackupSettings.BackupFrequency == "Weekly")
+        {
+            var currentDay = (int)now.DayOfWeek;
+            var targetDay = Model.BackupSettings.WeeklyBackupDay;
+
+            if (currentDay > targetDay || (currentDay == targetDay && now.Hour >= Model.BackupSettings.DailyBackupTime))
+            {
+                var daysToAdd = 7 - (currentDay - targetDay);
+                nextBackup = now.Date.AddDays(daysToAdd);
+            }
+            else if (currentDay < targetDay)
+            {
+                var daysToAdd = targetDay - currentDay;
+                nextBackup = now.Date.AddDays(daysToAdd);
+            }
+            nextBackup = nextBackup.AddHours(Model.BackupSettings.DailyBackupTime);
+        }
+        else if (Model.BackupSettings.BackupFrequency == "Monthly")
+        {
+            nextBackup = now.Date.AddMonths(1);
+            if (Model.BackupSettings.MonthlyBackupDay == "Last")
+            {
+                var lastDay = DateTime.DaysInMonth(nextBackup.Year, nextBackup.Month);
+                nextBackup = new DateTime(nextBackup.Year, nextBackup.Month, lastDay);
+            }
+            else
+            {
+                try
+                {
+                    nextBackup = new DateTime(nextBackup.Year, nextBackup.Month,
+                        int.Parse(Model.BackupSettings.MonthlyBackupDay));
+                }
+                catch
+                {
+                    // If invalid day, use last day of month
+                    var lastDay = DateTime.DaysInMonth(nextBackup.Year, nextBackup.Month);
+                    nextBackup = new DateTime(nextBackup.Year, nextBackup.Month, lastDay);
+                }
+            }
+            nextBackup = nextBackup.AddHours(Model.BackupSettings.DailyBackupTime);
+        }
+
+        return nextBackup.ToString("yyyy-MM-dd HH:mm:ss");
+    }
+}
+
+<div class="container-fluid py-4">
+    <div class="row mb-4">
+        <div class="col-12">
+            <div class="page-header">
+                <h1 class="page-title">
+                    <span class="me-3">Database Backup & Recovery</span>
+                </h1>
+                <p class="page-subtitle">Manage automatic database backups and restore operations</p>
+            </div>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrEmpty(Model.SuccessMessage))
+    {
+        <div class="alert alert-success alert-dismissible fade show" role="alert">
+            <i class="fas fa-check-circle me-2"></i>@Model.SuccessMessage
+            <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+        </div>
+    }
+
+    @if (!string.IsNullOrEmpty(Model.ErrorMessage))
+    {
+        <div class="alert alert-danger alert-dismissible fade show" role="alert">
+            <i class="fas fa-exclamation-circle me-2"></i>@Model.ErrorMessage
+            <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+        </div>
+    }
+
+    <div class="row g-4">
+        <!-- Quick Backup Section -->
+        <div class="col-lg-6">
+            <div class="card backup-card">
+                <div class="card-header">
+                    <div class="d-flex align-items-center">
+                        <div class="icon-box bg-primary">
+                            <i class="fas fa-play-circle"></i>
+                        </div>
+                        <div class="ms-3">
+                            <h5 class="card-title mb-0">Quick Backup</h5>
+                            <small class="text-muted">Create a backup immediately</small>
+                        </div>
+                    </div>
+                </div>
+                <div class="card-body">
+                    <form method="post" asp-page-handler="RunBackupNow" id="quickBackupForm">
+                        @Html.AntiForgeryToken()
+
+                        <div class="mb-4">
+                            <label class="form-label">Backup Name</label>
+                            <input type="text" name="BackupName" class="form-control"
+                                   placeholder="e.g., Emergency_Backup_2024"
+                                   value="Quick_Backup_@DateTime.Now.ToString("yyyyMMdd_HHmm")" />
+                            <small class="form-text text-muted">Custom name for this backup (optional)</small>
+                        </div>
+
+                        <div class="mb-4">
+                            <label class="form-label">Backup Type</label>
+                            <select name="BackupType" class="form-select" required>
+                                <option value="Full" selected>Full Backup</option>
+                                <option value="Differential">Differential Backup</option>
+                            </select>
+                            <small class="form-text text-muted">
+                                Full backup includes all data. Differential only backs up changes since last full backup.
+                            </small>
+                        </div>
+
+                        <div class="mb-4">
+                            <label class="form-label">Description (Optional)</label>
+                            <textarea name="Description" class="form-control" rows="3"
+                                      placeholder="Enter backup description..."></textarea>
+                        </div>
+
+                        <div class="alert alert-info">
+                            <i class="fas fa-info-circle me-2"></i>
+                            <strong>Backup Location:</strong><br />
+                            <code>@Model.BackupDirectory</code>
+                        </div>
+
+                        <button type="submit" class="btn btn-primary btn-lg w-100">
+                            <i class="fas fa-play-circle me-2"></i>Run Backup Now
+                        </button>
+                    </form>
+                </div>
+            </div>
+        </div>
+
+        <!-- Recovery Section -->
+        <div class="col-lg-6">
+            <div class="card recovery-card">
+                <div class="card-header">
+                    <div class="d-flex align-items-center">
+                        <div class="icon-box bg-warning">
+                            <i class="fas fa-cloud-download-alt"></i>
+                        </div>
+                        <div class="ms-3">
+                            <h5 class="card-title mb-0">Database Recovery</h5>
+                            <small class="text-muted">Restore database from backup</small>
+                        </div>
+                    </div>
+                </div>
+                <div class="card-body">
+                    <form method="post" asp-page-handler="Restore" id="restoreForm">
+                        @Html.AntiForgeryToken()
+
+                        <div class="mb-4">
+                            <label class="form-label">Select Backup File</label>
+                            <select name="BackupFileName" class="form-select" id="backupSelect" required onchange="updateBackupDetails()">
+                                <option value="">Choose a backup file...</option>
+                                @if (Model.AvailableBackups != null && Model.AvailableBackups.Any())
+                                {
+                                    @foreach (var backup in Model.AvailableBackups)
+                                    {
+                                        <option value="@backup.FileName"
+                                                data-description="@backup.Description"
+                                                data-type="@backup.BackupType"
+                                                data-size="@backup.Size"
+                                                data-date="@backup.CreatedDate.ToString("yyyy-MM-dd HH:mm:ss")"
+                                                data-source="@backup.BackupSource">
+                                            @backup.FileName (@backup.Size) - @backup.CreatedDate.ToString("yyyy-MM-dd HH:mm")
+                                        </option>
+                                    }
+                                }
+                            </select>
+                        </div>
+
+                        <!-- Backup Details Display -->
+                        <div id="backupDetails" class="alert alert-light d-none mb-4">
+                            <h6 class="fw-bold mb-2">Backup Details:</h6>
+                            <div class="mb-1"><strong>Type:</strong> <span id="detailType"></span></div>
+                            <div class="mb-1"><strong>Source:</strong> <span id="detailSource"></span></div>
+                            <div class="mb-1"><strong>Size:</strong> <span id="detailSize"></span></div>
+                            <div class="mb-1"><strong>Created:</strong> <span id="detailDate"></span></div>
+                            <div id="detailDescriptionContainer" class="d-none">
+                                <strong>Description:</strong> <span id="detailDescription"></span>
+                            </div>
+                        </div>
+
+                        <div class="alert alert-warning">
+                            <i class="fas fa-exclamation-triangle me-2"></i>
+                            <strong>Warning:</strong> Restoring will replace all current data with the backup data.
+                            This action cannot be undone. Please ensure you have a recent backup before proceeding.
+                        </div>
+
+                        <div class="form-check mb-4">
+                            <input type="checkbox" class="form-check-input" id="confirmRestoreCheckbox" name="confirmRestore" value="true" />
+                            <label class="form-check-label" for="confirmRestoreCheckbox">
+                                I understand that this will replace all current data
+                            </label>
+                        </div>
+
+                        <button type="button" class="btn btn-warning btn-lg w-100" id="restoreButton" disabled
+                                data-bs-toggle="modal" data-bs-target="#confirmRestoreModal">
+                            <i class="fas fa-cloud-download-alt me-2"></i>Restore Database
+                        </button>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Automatic Backup Scheduling Section -->
+    <div class="row mt-4">
+        <div class="col-12">
+            <div class="card">
+                <div class="card-header">
+                    <div class="d-flex align-items-center">
+                        <div class="icon-box bg-success">
+                            <i class="fas fa-clock"></i>
+                        </div>
+                        <div class="ms-3">
+                            <h5 class="card-title mb-0">Automatic Backup Schedule</h5>
+                            <small class="text-muted">Configure automatic database backups</small>
+                        </div>
+                    </div>
+                </div>
+                <div class="card-body">
+                    <form method="post" asp-page-handler="ScheduleBackup" id="scheduleForm">
+                        @Html.AntiForgeryToken()
+
+                        <div class="row">
+                            <div class="col-md-6">
+                                <div class="form-check form-switch mb-4">
+                                    <input class="form-check-input" type="checkbox"
+                                           id="enableAutoBackup" name="enableAutoBackup"
+                                           value="true" @(Model.BackupSettings?.EnableAutoBackup == true ? "checked" : "")
+                                           onchange="toggleScheduleSettings()">
+                                    <label class="form-check-label" for="enableAutoBackup">
+                                        <strong>Enable Automatic Backup</strong>
+                                    </label>
+                                </div>
+                            </div>
+                            <div class="col-md-6 text-end">
+                                @if (Model.IsBackupScheduled)
+                                {
+                                    <span class="badge bg-success">
+                                        <i class="fas fa-check-circle me-1"></i>Backup Scheduled
+                                    </span>
+                                }
+                            </div>
+                        </div>
+
+                        <div id="scheduleSettings" @Html.Raw(scheduleSettingsStyle)>
+                            <div class="row g-3">
+                                <div class="col-md-4">
+                                    <label class="form-label">Backup Type</label>
+                                    <select name="AutoBackupType" class="form-select" id="autoBackupType">
+                                        @if (Model.BackupSettings?.AutoBackupType == "Differential")
+                                        {
+                                            <option value="Full">Full Backup</option>
+                                            <option value="Differential" selected>Differential Backup</option>
+                                        }
+                                        else
+                                        {
+                                            <option value="Full" selected>Full Backup</option>
+                                            <option value="Differential">Differential Backup</option>
+                                        }
+                                    </select>
+                                    <small class="form-text text-muted">Type of backup for scheduled backups</small>
+                                </div>
+
+                                <div class="col-md-4">
+                                    <label class="form-label">Backup Frequency</label>
+                                    <select name="backupFrequency" class="form-select" id="backupFrequency" onchange="toggleScheduleOptions()">
+                                        @if (frequency == "Daily")
+                                        {
+                                            <option value="Daily" selected>Daily</option>
+                                        }
+                                        else
+                                        {
+                                            <option value="Daily">Daily</option>
+                                        }
+
+                                        @if (frequency == "Weekly")
+                                        {
+                                            <option value="Weekly" selected>Weekly</option>
+                                        }
+                                        else
+                                        {
+                                            <option value="Weekly">Weekly</option>
+                                        }
+
+                                        @if (frequency == "Monthly")
+                                        {
+                                            <option value="Monthly" selected>Monthly</option>
+                                        }
+                                        else
+                                        {
+                                            <option value="Monthly">Monthly</option>
+                                        }
+                                    </select>
+                                </div>
+
+                                <div class="col-md-4">
+                                    <label class="form-label">Backup Time (24-hour format)</label>
+                                    <select name="dailyBackupTime" class="form-select" id="dailyBackupTime">
+                                        @for (int i = 0; i < 24; i++)
+                                        {
+                                            @if (Model.BackupSettings?.DailyBackupTime == i)
+                                            {
+                                                <option value="@i" selected>@i:00 @(i < 12 ? "AM" : "PM")</option>
+                                            }
+                                            else
+                                            {
+                                                <option value="@i">@i:00 @(i < 12 ? "AM" : "PM")</option>
+                                            }
+                                        }
+                                    </select>
+                                    <small class="form-text text-muted">Choose a time when system usage is low</small>
+                                </div>
+
+                                <!-- Weekly Options -->
+                                <div class="col-md-6" id="weeklyOptions" @Html.Raw(weeklyOptionsStyle)>
+                                    <label class="form-label">Backup Day</label>
+                                    <select name="weeklyBackupDay" class="form-select" id="weeklyBackupDay">
+                                        @{
+                                            var days = new Dictionary<int, string>
+                                                                                {
+                                                                                { 0, "Sunday" },
+                                                                                { 1, "Monday" },
+                                                                                { 2, "Tuesday" },
+                                                                                { 3, "Wednesday" },
+                                                                                { 4, "Thursday" },
+                                                                                { 5, "Friday" },
+                                                                                { 6, "Saturday" }
+                                                                                };
+
+                                            foreach (var day in days)
+                                            {
+                                                if (weeklyDay == day.Key)
+                                                {
+                                                    <option value="@day.Key" selected>@day.Value</option>
+                                                }
+                                                else
+                                                {
+                                                    <option value="@day.Key">@day.Value</option>
+                                                }
+                                            }
+                                        }
+                                    </select>
+                                </div>
+
+                                <!-- Monthly Options -->
+                                <div class="col-md-6" id="monthlyOptions" @Html.Raw(monthlyOptionsStyle)>
+                                    <label class="form-label">Backup Day of Month</label>
+                                    <select name="monthlyBackupDay" class="form-select" id="monthlyBackupDay">
+                                        @for (int i = 1; i <= 31; i++)
+                                        {
+                                            @if (monthlyDay == i.ToString())
+                                            {
+                                                <option value="@i" selected>Day @i</option>
+                                            }
+                                            else
+                                            {
+                                                <option value="@i">Day @i</option>
+                                            }
+                                        }
+
+                                        @if (monthlyDay == "Last")
+                                        {
+                                            <option value="Last" selected>Last Day of Month</option>
+                                        }
+                                        else
+                                        {
+                                            <option value="Last">Last Day of Month</option>
+                                        }
+                                    </select>
+                                </div>
+
+                                <!-- Retention Settings -->
+                                <div class="col-md-6">
+                                    <label class="form-label">Retention Period (Days)</label>
+                                    <input type="number" name="retentionDays" class="form-control"
+                                           min="1" max="365" value="@(Model.BackupSettings?.RetentionDays ?? 30)" />
+                                    <small class="form-text text-muted">Backups older than this will be automatically deleted</small>
+                                </div>
+
+                                <div class="col-md-6">
+                                    <label class="form-label">Maximum Backup Count</label>
+                                    <input type="number" name="maxBackupCount" class="form-control"
+                                           min="1" max="100" value="@(Model.BackupSettings?.MaxBackupCount ?? 10)" />
+                                    <small class="form-text text-muted">Maximum number of backups to keep (oldest deleted first)</small>
+                                </div>
+                            </div>
+
+                            <div class="alert alert-info mt-4">
+                                <i class="fas fa-info-circle me-2"></i>
+                                <div class="row">
+                                    <div class="col-md-6">
+                                        <strong>Backup Type:</strong> <span id="scheduledBackupType">@(Model.BackupSettings?.AutoBackupType ?? "Full")</span>
+                                    </div>
+                                    <div class="col-md-6">
+                                        <strong>Next Scheduled Backup:</strong> <span id="nextBackupTime">@GetNextBackupTimeDisplay()</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="d-flex justify-content-between mt-4">
+                                <button type="submit" class="btn btn-success">
+                                    <i class="fas fa-save me-2"></i>Save Schedule
+                                </button>
+
+                                <button type="button" class="btn btn-outline-danger" onclick="cleanupOldBackups()">
+                                    <i class="fas fa-trash-alt me-2"></i>Cleanup Old Backups
+                                </button>
+                            </div>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Available Backups List -->
+    <div class="row mt-4">
+        <div class="col-12">
+            <div class="card">
+                <div class="card-header">
+                    <div class="d-flex justify-content-between align-items-center">
+                        <div class="d-flex align-items-center">
+                            <div class="icon-box bg-info">
+                                <i class="fas fa-list"></i>
+                            </div>
+                            <div class="ms-3">
+                                <h5 class="card-title mb-0">Available Backups</h5>
+                                <small class="text-muted">View, download and manage all backups</small>
+                            </div>
+                        </div>
+                        <button type="button" class="btn btn-outline-primary" onclick="refreshBackupsTable()">
+                            <i class="fas fa-sync-alt me-2"></i>Refresh
+                        </button>
+                    </div>
+                </div>
+                <div class="card-body">
+                    <div id="backupsTableContainer">
+                        @await Html.PartialAsync("_BackupsTablePartial", Model.AvailableBackups)
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Restore Confirmation Modal -->
+<div class="modal fade" id="confirmRestoreModal" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header bg-warning text-dark">
+                <h5 class="modal-title">
+                    <i class="fas fa-exclamation-triangle me-2"></i>Confirm Database Restore
+                </h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <p class="mb-3"><strong>Are you absolutely sure you want to restore the database?</strong></p>
+                <ul class="text-danger">
+                    <li>All current data will be replaced</li>
+                    <li>All active connections will be terminated</li>
+                    <li>This action cannot be undone</li>
+                </ul>
+                <p class="mb-0">Please type <strong>RESTORE</strong> to confirm:</p>
+                <input type="text" class="form-control mt-2" id="confirmText" placeholder="Type RESTORE" />
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" class="btn btn-warning" id="finalConfirmRestore" onclick="submitRestore()" disabled>
+                    <i class="fas fa-check me-2"></i>Confirm Restore
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<style>
+    .page-header {
+        background-image: url('@Url.Content("~/img/paramit_corporation_cover.jpg")');
+        background-size: cover;
+        background-position: center;
+        position: relative;
+        border-radius: 16px;
+        padding: 3rem 2rem;
+        color: black;
+        margin-bottom: 2rem;
+        box-shadow: 0 8px 24px rgba(102, 126, 234, 0.3);
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        min-height: 180px;
+    }
+
+        .page-header::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            backdrop-filter: blur(4px);
+            -webkit-backdrop-filter: blur(4px);
+            z-index: 1;
+        }
+
+        .page-header > * {
+            position: relative;
+            z-index: 2;
+            text-shadow: 1px 1px 3px rgba(0, 0, 0, 0.5);
+        }
+
+        .page-header h3 {
+            font-size: 2.2rem;
+            font-weight: 700;
+            margin-bottom: 0.5rem;
+        }
+
+        .page-header p {
+            font-size: 1.1rem;
+            opacity: 0.95;
+            max-width: 600px;
+            color: black;
+        }
+
+    .card {
+        border: none;
+        border-radius: 16px;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+        transition: all 0.3s ease;
+    }
+
+        .card:hover {
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+        }
+
+    .card-header {
+        background: white;
+        border-bottom: 2px solid #f1f5f9;
+        padding: 1.5rem;
+        border-radius: 16px 16px 0 0;
+    }
+
+    .card-title {
+        font-size: 1.25rem;
+        font-weight: 600;
+        color: #1e293b;
+    }
+
+    .icon-box {
+        width: 48px;
+        height: 48px;
+        border-radius: 12px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 1.25rem;
+        color: white;
+    }
+
+        .icon-box.bg-primary {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        }
+
+        .icon-box.bg-warning {
+            background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+        }
+
+        .icon-box.bg-success {
+            background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+        }
+
+        .icon-box.bg-info {
+            background: linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%);
+        }
+
+    .form-label {
+        font-weight: 600;
+        color: #334155;
+        margin-bottom: 0.5rem;
+    }
+
+    .form-control, .form-select {
+        border: 2px solid #e2e8f0;
+        border-radius: 10px;
+        padding: 0.75rem 1rem;
+        transition: all 0.3s ease;
+    }
+
+        .form-control:focus, .form-select:focus {
+            border-color: #667eea;
+            box-shadow: 0 0 0 4px rgba(102, 126, 234, 0.1);
+        }
+
+    .btn {
+        border-radius: 10px;
+        padding: 0.75rem 1.5rem;
+        font-weight: 600;
+        transition: all 0.3s ease;
+    }
+
+    .btn-primary {
+        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        border: none;
+    }
+
+        .btn-primary:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 8px 20px rgba(102, 126, 234, 0.3);
+        }
+
+    .btn-warning {
+        background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+        border: none;
+        color: white;
+    }
+
+        .btn-warning:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 8px 20px rgba(245, 158, 11, 0.3);
+            color: white;
+        }
+
+    .btn-success {
+        background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+        border: none;
+    }
+
+        .btn-success:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 8px 20px rgba(16, 185, 129, 0.3);
+        }
+
+    .alert {
+        border-radius: 12px;
+        border: none;
+        padding: 1rem 1.25rem;
+    }
+
+    .table {
+        margin-bottom: 0;
+    }
+
+        .table thead th {
+            background: #f8fafc;
+            border-bottom: 2px solid #e2e8f0;
+            font-weight: 600;
+            color: #475569;
+            padding: 1rem;
+        }
+
+        .table tbody td {
+            padding: 1rem;
+            vertical-align: middle;
+        }
+
+    .badge {
+        padding: 0.4rem 0.8rem;
+        font-weight: 600;
+        border-radius: 6px;
+    }
+
+    .modal-content {
+        border-radius: 16px;
+        border: none;
+    }
+
+    .modal-header {
+        border-radius: 16px 16px 0 0;
+        border-bottom: 2px solid rgba(0, 0, 0, 0.1);
+    }
+
+    .form-switch .form-check-input {
+        width: 3em;
+        height: 1.5em;
+        cursor: pointer;
+    }
+
+    .badge.bg-success {
+        background: linear-gradient(135deg, #10b981 0%, #059669 100%) !important;
+    }
+
+    .badge.bg-info {
+        background: linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%) !important;
+    }
+</style>
+
+<script>
+    function updateBackupDetails() {
+        const select = document.getElementById('backupSelect');
+        const selectedOption = select.options[select.selectedIndex];
+
+        if (selectedOption.value) {
+            const description = selectedOption.getAttribute('data-description');
+            const type = selectedOption.getAttribute('data-type');
+            const size = selectedOption.getAttribute('data-size');
+            const date = selectedOption.getAttribute('data-date');
+            const source = selectedOption.getAttribute('data-source');
+
+            document.getElementById('detailType').textContent = type;
+            document.getElementById('detailSize').textContent = size;
+            document.getElementById('detailDate').textContent = date;
+            document.getElementById('detailSource').textContent = source === 'Automatic' ? 'Automatic Backup' : 'Manual Backup';
+
+            if (description && description.trim() !== '') {
+                document.getElementById('detailDescription').textContent = description;
+                document.getElementById('detailDescriptionContainer').classList.remove('d-none');
+            } else {
+                document.getElementById('detailDescriptionContainer').classList.add('d-none');
+            }
+
+            document.getElementById('backupDetails').classList.remove('d-none');
+        } else {
+            document.getElementById('backupDetails').classList.add('d-none');
+        }
+    }
+
+    function submitRestore() {
+        const confirmText = document.getElementById('confirmText').value;
+        if (confirmText === 'RESTORE') {
+            document.getElementById('restoreForm').submit();
+        } else {
+            alert('Please type RESTORE to confirm');
+            return false;
+        }
+    }
+
+    // Toggle schedule settings visibility
+    function toggleScheduleSettings() {
+        const enableAutoBackup = document.getElementById('enableAutoBackup');
+        const scheduleSettings = document.getElementById('scheduleSettings');
+        const scheduledBackupType = document.getElementById('scheduledBackupType');
+
+        if (!enableAutoBackup || !scheduleSettings || !scheduledBackupType) return;
+
+        if (enableAutoBackup.checked) {
+            scheduleSettings.style.display = 'block';
+            scheduledBackupType.textContent = document.getElementById('autoBackupType').value;
+            calculateNextBackup();
+        } else {
+            scheduleSettings.style.display = 'none';
+            scheduledBackupType.textContent = 'N/A';
+        }
+    }
+
+    function toggleScheduleOptions() {
+        const frequency = document.getElementById('backupFrequency');
+        const weeklyOptions = document.getElementById('weeklyOptions');
+        const monthlyOptions = document.getElementById('monthlyOptions');
+
+        if (!frequency || !weeklyOptions || !monthlyOptions) return;
+
+        if (frequency.value === 'Weekly') {
+            weeklyOptions.style.display = 'block';
+            monthlyOptions.style.display = 'none';
+        } else if (frequency.value === 'Monthly') {
+            weeklyOptions.style.display = 'none';
+            monthlyOptions.style.display = 'block';
+        } else {
+            weeklyOptions.style.display = 'none';
+            monthlyOptions.style.display = 'none';
+        }
+
+        calculateNextBackup();
+    }
+
+    function calculateNextBackup() {
+        const enableAutoBackup = document.getElementById('enableAutoBackup');
+        const nextBackupTimeElement = document.getElementById('nextBackupTime');
+        const scheduledBackupType = document.getElementById('scheduledBackupType');
+        const autoBackupType = document.getElementById('autoBackupType');
+
+        if (!enableAutoBackup || !nextBackupTimeElement || !scheduledBackupType || !autoBackupType) return;
+
+        if (!enableAutoBackup.checked) {
+            nextBackupTimeElement.innerHTML = 'Not scheduled';
+            scheduledBackupType.textContent = 'N/A';
+            return;
+        }
+
+        scheduledBackupType.textContent = autoBackupType.value;
+
+        const frequency = document.getElementById('backupFrequency');
+        const dailyBackupTime = document.getElementById('dailyBackupTime');
+
+        if (!frequency || !dailyBackupTime) return;
+
+        const hour = parseInt(dailyBackupTime.value);
+        const now = new Date();
+
+        let nextBackup = new Date(now);
+        nextBackup.setHours(hour, 0, 0, 0);
+
+        if (nextBackup <= now) {
+            nextBackup.setDate(nextBackup.getDate() + 1);
+        }
+
+        if (frequency.value === 'Weekly') {
+            const weeklyBackupDay = document.getElementById('weeklyBackupDay');
+            if (weeklyBackupDay) {
+                const dayOfWeek = parseInt(weeklyBackupDay.value);
+                const currentDay = now.getDay();
+
+                if (currentDay > dayOfWeek || (currentDay === dayOfWeek && now.getHours() >= hour)) {
+                    const daysToAdd = 7 - (currentDay - dayOfWeek);
+                    nextBackup.setDate(now.getDate() + daysToAdd);
+                } else if (currentDay < dayOfWeek) {
+                    const daysToAdd = dayOfWeek - currentDay;
+                    nextBackup.setDate(now.getDate() + daysToAdd);
+                }
+                nextBackup.setHours(hour, 0, 0, 0);
+            }
+        }
+        else if (frequency.value === 'Monthly') {
+            const monthlyBackupDay = document.getElementById('monthlyBackupDay');
+            if (monthlyBackupDay) {
+                const dayOfMonth = monthlyBackupDay.value;
+                nextBackup.setMonth(now.getMonth() + 1);
+
+                if (dayOfMonth === 'Last') {
+                    const lastDay = new Date(nextBackup.getFullYear(), nextBackup.getMonth() + 1, 0).getDate();
+                    nextBackup.setDate(lastDay);
+                } else {
+                    try {
+                        nextBackup.setDate(parseInt(dayOfMonth));
+                    } catch {
+                        const lastDay = new Date(nextBackup.getFullYear(), nextBackup.getMonth() + 1, 0).getDate();
+                        nextBackup.setDate(lastDay);
+                    }
+                }
+                nextBackup.setHours(hour, 0, 0, 0);
+            }
+        }
+
+        const formattedDate = nextBackup.toLocaleDateString('en-US', {
+            weekday: 'long',
+            year: 'numeric',
+            month: 'long',
+            day: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: true
+        });
+
+        nextBackupTimeElement.innerHTML = formattedDate;
+    }
+
+    // Cleanup old backups
+    function cleanupOldBackups() {
+        if (confirm('Are you sure you want to cleanup old backups?')) {
+            fetch('?handler=CleanupOldBackups', {
+                method: 'POST',
+                headers: {
+                    'RequestVerificationToken': document.querySelector('input[name="__RequestVerificationToken"]').value,
+                    'Content-Type': 'application/x-www-form-urlencoded'
+                }
+            })
+            .then(response => {
+                if (response.ok) {
+                    showToast('Old backups cleanup completed successfully!', 'success');
+                    refreshBackupsTable();
+                } else {
+                    showToast('Failed to cleanup old backups', 'error');
+                }
+            })
+            .catch(error => {
+                console.error('Error:', error);
+                showToast('Failed to cleanup old backups', 'error');
+            });
+        }
+    }
+
+    // Refresh backups table using AJAX
+    function refreshBackupsTable() {
+        const refreshButton = event.target.closest('button');
+        const originalContent = refreshButton.innerHTML;
+
+        refreshButton.innerHTML = '<i class="fas fa-spinner fa-spin me-2"></i>Refreshing...';
+        refreshButton.disabled = true;
+
+        fetch('?handler=RefreshBackups', {
+            method: 'GET',
+            headers: {
+                'X-Requested-With': 'XMLHttpRequest'
+            }
+        })
+        .then(response => response.text())
+        .then(html => {
+            document.getElementById('backupsTableContainer').innerHTML = html;
+            refreshButton.innerHTML = originalContent;
+            refreshButton.disabled = false;
+            showToast('Backups list refreshed successfully!', 'success');
+        })
+        .catch(error => {
+            console.error('Error refreshing backups:', error);
+            refreshButton.innerHTML = originalContent;
+            refreshButton.disabled = false;
+            showToast('Failed to refresh backups list', 'error');
+        });
+    }
+
+    // Toast notification
+    function showToast(message, type) {
+        const toastContainer = document.getElementById('toastContainer') || createToastContainer();
+
+        const toastId = 'toast-' + Date.now();
+        const toast = document.createElement('div');
+        toast.className = `toast align-items-center text-white bg-${type === 'success' ? 'success' : 'danger'} border-0`;
+        toast.id = toastId;
+        toast.setAttribute('role', 'alert');
+        toast.setAttribute('aria-live', 'assertive');
+        toast.setAttribute('aria-atomic', 'true');
+
+        toast.innerHTML = `
+            <div class="d-flex">
+                <div class="toast-body">${message}</div>
+                <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button>
+            </div>
+        `;
+
+        toastContainer.appendChild(toast);
+
+        const bsToast = new bootstrap.Toast(toast);
+        bsToast.show();
+
+        toast.addEventListener('hidden.bs.toast', function () {
+            toast.remove();
+        });
+    }
+
+    function createToastContainer() {
+        const container = document.createElement('div');
+        container.id = 'toastContainer';
+        container.className = 'toast-container position-fixed bottom-0 end-0 p-3';
+        document.body.appendChild(container);
+        return container;
+    }
+
+    // Initialize on page load
+    document.addEventListener('DOMContentLoaded', function() {
+        // Initialize schedule settings
+        toggleScheduleSettings();
+        toggleScheduleOptions();
+
+        // Add event listeners for backup frequency changes
+        const enableAutoBackup = document.getElementById('enableAutoBackup');
+        const backupFrequency = document.getElementById('backupFrequency');
+        const dailyBackupTime = document.getElementById('dailyBackupTime');
+        const weeklyBackupDay = document.getElementById('weeklyBackupDay');
+        const monthlyBackupDay = document.getElementById('monthlyBackupDay');
+        const autoBackupType = document.getElementById('autoBackupType');
+
+        if (enableAutoBackup) enableAutoBackup.addEventListener('change', toggleScheduleSettings);
+        if (backupFrequency) backupFrequency.addEventListener('change', toggleScheduleOptions);
+        if (dailyBackupTime) dailyBackupTime.addEventListener('change', calculateNextBackup);
+        if (weeklyBackupDay) weeklyBackupDay.addEventListener('change', calculateNextBackup);
+        if (monthlyBackupDay) monthlyBackupDay.addEventListener('change', calculateNextBackup);
+        if (autoBackupType) autoBackupType.addEventListener('change', function() {
+            document.getElementById('scheduledBackupType').textContent = this.value;
+        });
+
+        // Handle restore confirmation checkbox
+        const confirmRestoreCheckbox = document.getElementById('confirmRestoreCheckbox');
+        const restoreButton = document.getElementById('restoreButton');
+
+        if (confirmRestoreCheckbox && restoreButton) {
+            confirmRestoreCheckbox.addEventListener('change', function() {
+                restoreButton.disabled = !this.checked;
+            });
+        }
+
+        // Handle modal confirmation text
+        const confirmText = document.getElementById('confirmText');
+        const finalConfirmRestore = document.getElementById('finalConfirmRestore');
+
+        if (confirmText && finalConfirmRestore) {
+            confirmText.addEventListener('input', function() {
+                finalConfirmRestore.disabled = this.value.toUpperCase() !== 'RESTORE';
+            });
+
+            // Reset modal when it's closed
+            const modal = document.getElementById('confirmRestoreModal');
+            if (modal) {
+                modal.addEventListener('hidden.bs.modal', function () {
+                    confirmText.value = '';
+                    finalConfirmRestore.disabled = true;
+                });
+            }
+        }
+
+        // Initialize calculateNextBackup
+        calculateNextBackup();
+    });
+</script> *@

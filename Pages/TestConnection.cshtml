@@ -1,0 +1,20 @@
+﻿@page
+@model Inventory_Management.Pages.TestConnectionModel
+
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Database Connection Test</title>
+    <style>
+        body { font-family: Arial; padding: 50px; }
+        .success { color: green; font-size: 20px; }
+        .error { color: red; font-size: 20px; }
+    </style>
+</head>
+<body>
+    <h1>Database Connection Test</h1>
+    <p class="@(Model.IsConnected ? "success" : "error")">
+        @Model.Message
+    </p>
+</body>
+</html>

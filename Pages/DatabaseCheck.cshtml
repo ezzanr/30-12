@@ -1,0 +1,106 @@
+﻿@page
+@model Inventory_Management.Pages.DatabaseCheckModel
+
+<h2>Database Status Check</h2>
+
+<div class="card mt-3">
+    <div class="card-header">
+        Database Connection
+    </div>
+    <div class="card-body">
+        @if (Model.DatabaseExists)
+        {
+            <div class="alert alert-success">
+                <i class="fas fa-check-circle"></i> Database connection successful!
+            </div>
+        }
+        else
+        {
+            <div class="alert alert-danger">
+                <i class="fas fa-exclamation-circle"></i> Cannot connect to database!
+            </div>
+        }
+    </div>
+</div>
+
+<div class="card mt-3">
+    <div class="card-header">
+        Record Counts
+    </div>
+    <div class="card-body">
+        <table class="table">
+            <tr>
+                <th>Table</th>
+                <th>Record Count</th>
+                <th>Status</th>
+            </tr>
+            <tr>
+                <td>Assets</td>
+                <td>@Model.AssetCount</td>
+                <td>
+                    @if (Model.AssetCount > 0)
+                    {
+                        <span class="badge bg-success">Has Data</span>
+                    }
+                    else
+                    {
+                        <span class="badge bg-warning">Empty</span>
+                    }
+                </td>
+            </tr>
+            <tr>
+                <td>Assignments</td>
+                <td>@Model.AssignmentCount</td>
+                <td>
+                    @if (Model.AssignmentCount > 0)
+                    {
+                        <span class="badge bg-success">Has Data</span>
+                    }
+                    else
+                    {
+                        <span class="badge bg-warning">Empty</span>
+                    }
+                </td>
+            </tr>
+            <tr>
+                <td>Employees</td>
+                <td>@Model.EmployeeCount</td>
+                <td>
+                    @if (Model.EmployeeCount > 0)
+                    {
+                        <span class="badge bg-success">Has Data</span>
+                    }
+                    else
+                    {
+                        <span class="badge bg-warning">Empty</span>
+                    }
+                </td>
+            </tr>
+        </table>
+    </div>
+</div>
+
+<div class="card mt-3">
+    <div class="card-header">
+        Quick Actions
+    </div>
+    <div class="card-body">
+        <a href="/tables" class="btn btn-primary">Go Back to Tables Page</a>
+        <button onclick="addTestData()" class="btn btn-success">Add Test Data</button>
+    </div>
+</div>
+
+<script>
+    async function addTestData() {
+        if (confirm('Add test data to database?')) {
+            try {
+                const response = await fetch('?handler=AddTestData');
+                const result = await response.json();
+                alert(result.message);
+                location.reload();
+            } catch (error) {
+                alert('Error: ' + error.message);
+            }
+        }
+    }
+</script>
